@@ -163,11 +163,12 @@ static std::string buildUrlWithParams(const std::string& base_url, const std::st
 }
 
 Esp32Music::Esp32Music() : last_downloaded_data_(), current_music_url_(), current_song_name_(),
-                         song_name_displayed_(false), current_lyric_url_(), lyrics_(), 
+                         song_name_displayed_(false), current_lyric_url_(), lyrics_(),
                          current_lyric_index_(-1), lyric_thread_(), is_lyric_running_(false),
-                         display_mode_(DISPLAY_MODE_LYRICS), is_playing_(false), is_downloading_(false), 
-                         play_thread_(), download_thread_(), audio_buffer_(), buffer_mutex_(), 
-                         buffer_cv_(), buffer_size_(0), mp3_decoder_(nullptr), mp3_frame_info_(), 
+                         display_mode_(DISPLAY_MODE_LYRICS), is_playing_(false), is_downloading_(false),
+                         playlist_(), current_playlist_index_(-1), playlist_playing_(false),
+                         play_thread_(), download_thread_(), audio_buffer_(), buffer_mutex_(),
+                         buffer_cv_(), buffer_size_(0), mp3_decoder_(nullptr), mp3_frame_info_(),
                          mp3_decoder_initialized_(false) {
     ESP_LOGI(TAG, "Music player initialized with default spectrum display mode");
     InitializeMp3Decoder();
@@ -292,8 +293,8 @@ bool Esp32Music::Download(const std::string& song_name, const std::string& artis
     current_song_name_ = song_name;
     
     // 第一步：请求stream_pcm接口获取音频信息
-    std::string base_url = "http://192.168.2.123:8888";
-    // std::string base_url = "http://8.138.0.106:8888";
+    // std::string base_url = "http://192.168.2.123:8888";
+    std::string base_url = "http://8.138.0.105:8888";
     std::string full_url = base_url + "/searchSongs?song=" + url_encode(song_name) + "&artist=" + url_encode(artist_name);
     
     ESP_LOGI(TAG, "Request URL: %s", full_url.c_str());
@@ -340,97 +341,71 @@ bool Esp32Music::Download(const std::string& song_name, const std::string& artis
         // 解析响应JSON以提取音频URL
         cJSON* response_json = cJSON_Parse(last_downloaded_data_.c_str());
         if (response_json) {
-            // 检查是否是数组，取第一个元素
-            cJSON* first_item = NULL;
+            // 清空之前的播放列表
+            playlist_.clear();
+            current_playlist_index_ = -1;
+
+            // 检查是否是数组，遍历所有歌曲
             if (cJSON_IsArray(response_json)) {
-                first_item = cJSON_GetArrayItem(response_json, 0);
-            } else {
-                first_item = response_json;
-            }
+                int array_size = cJSON_GetArraySize(response_json);
+                ESP_LOGI(TAG, "Found %d songs in search results", array_size);
 
-            // 提取关键信息
-            cJSON* artist = cJSON_GetObjectItem(first_item, "artist");
-            cJSON* title = cJSON_GetObjectItem(first_item, "name");
-            cJSON* audio_url = cJSON_GetObjectItem(first_item, "url");
-            cJSON* lyric_url = cJSON_GetObjectItem(first_item, "lyricUrl");
+                for (int i = 0; i < array_size; i++) {
+                    cJSON* item = cJSON_GetArrayItem(response_json, i);
+                    cJSON* artist = cJSON_GetObjectItem(item, "artist");
+                    cJSON* title = cJSON_GetObjectItem(item, "name");
+                    cJSON* audio_url = cJSON_GetObjectItem(item, "url");
+                    cJSON* lyric_url = cJSON_GetObjectItem(item, "lyricUrl");
 
-            if (cJSON_IsString(artist)) {
-                ESP_LOGI(TAG, "Artist: %s", artist->valuestring);
-            }
-            if (cJSON_IsString(title)) {
-                ESP_LOGI(TAG, "Title: %s", title->valuestring);
-            }
-
-            // 检查audio_url是否有效
-            if (cJSON_IsString(audio_url) && audio_url->valuestring && strlen(audio_url->valuestring) > 0) {
-                ESP_LOGI(TAG, "Audio URL: %s", audio_url->valuestring);
-                
-                // 第二步：拼接完整的音频下载URL，确保对audio_url进行URL编码
-                std::string audio_path = audio_url->valuestring;
-                
-                // 使用统一的URL构建功能
-                // if (audio_path.find("?") != std::string::npos) {
-                //     size_t query_pos = audio_path.find("?");
-                //     std::string path = audio_path.substr(0, query_pos);
-                //     std::string query = audio_path.substr(query_pos + 1);
-                    
-                //     current_music_url_ = buildUrlWithParams(base_url, path, query);
-                // } else {
-                //     // current_music_url_ = base_url + audio_path;
-                //     current_music_url_ = audio_path;
-                // }
-                
-                current_music_url_ = audio_path;
-
-                ESP_LOGI(TAG, "小智开源音乐固件qq交流群:826072986");
-                ESP_LOGI(TAG, "Starting streaming playback for: %s", song_name.c_str());
-                song_name_displayed_ = false;  // 重置歌名显示标志
-                StartStreaming(current_music_url_);
-                
-                // 处理歌词URL - 只有在歌词显示模式下才启动歌词
-                if (cJSON_IsString(lyric_url) && lyric_url->valuestring && strlen(lyric_url->valuestring) > 0) {
-                    // 拼接完整的歌词下载URL，使用相同的URL构建逻辑
-                    std::string lyric_path = lyric_url->valuestring;
-                    if (lyric_path.find("?") != std::string::npos) {
-                        size_t query_pos = lyric_path.find("?");
-                        std::string path = lyric_path.substr(0, query_pos);
-                        std::string query = lyric_path.substr(query_pos + 1);
-                        
-                        current_lyric_url_ = buildUrlWithParams(base_url, path, query);
-                    } else {
-                        current_lyric_url_ = base_url + lyric_path;
+                    if (cJSON_IsString(audio_url) && audio_url->valuestring && strlen(audio_url->valuestring) > 0) {
+                        SongInfo song;
+                        if (cJSON_IsString(title)) song.name = title->valuestring;
+                        if (cJSON_IsString(artist)) song.artist = artist->valuestring;
+                        song.url = audio_url->valuestring;
+                        if (cJSON_IsString(lyric_url) && lyric_url->valuestring) {
+                            song.lyric_url = lyric_url->valuestring;
+                        }
+                        playlist_.push_back(song);
+                        ESP_LOGI(TAG, "Added to playlist [%d]: %s - %s", i, song.artist.c_str(), song.name.c_str());
                     }
-                    
-                    // 根据显示模式决定是否启动歌词
+                }
+            }
+
+            // 如果有歌曲，播放第一首
+            if (!playlist_.empty()) {
+                current_playlist_index_ = 0;
+                playlist_playing_ = true;
+                SongInfo& first_song = playlist_[0];
+                current_music_url_ = first_song.url;
+                current_song_name_ = first_song.name.empty() ? song_name : first_song.name;
+
+                ESP_LOGI(TAG, "Playing first song from playlist: %s - %s", first_song.artist.c_str(), current_song_name_.c_str());
+                ESP_LOGI(TAG, "小智开源音乐固件qq交流群:826072986");
+                song_name_displayed_ = false;
+                StartStreaming(current_music_url_);
+
+                // 处理歌词URL
+                if (!first_song.lyric_url.empty()) {
+                    current_lyric_url_ = first_song.lyric_url;
                     if (display_mode_ == DISPLAY_MODE_LYRICS) {
-                        ESP_LOGI(TAG, "Loading lyrics for: %s (lyrics display mode)", song_name.c_str());
-                        
-                        // 启动歌词下载和显示
+                        ESP_LOGI(TAG, "Loading lyrics for: %s", current_song_name_.c_str());
                         if (is_lyric_running_) {
                             is_lyric_running_ = false;
                             if (lyric_thread_.joinable()) {
                                 lyric_thread_.join();
                             }
                         }
-                        
                         is_lyric_running_ = true;
                         current_lyric_index_ = -1;
                         lyrics_.clear();
-                        
                         lyric_thread_ = std::thread(&Esp32Music::LyricDisplayThread, this);
-                    } else {
-                        ESP_LOGI(TAG, "Lyric URL found but spectrum display mode is active, skipping lyrics");
                     }
-                } else {
-                    ESP_LOGW(TAG, "No lyric URL found for this song");
                 }
-                
+
                 cJSON_Delete(response_json);
                 return true;
             } else {
-                // audio_url为空或无效
-                ESP_LOGE(TAG, "Audio URL not found or empty for song: %s", song_name.c_str());
-                ESP_LOGE(TAG, "Failed to find music: 没有找到歌曲 '%s'", song_name.c_str());
+                ESP_LOGE(TAG, "No valid songs found in search results");
                 cJSON_Delete(response_json);
                 return false;
             }
@@ -828,6 +803,16 @@ void Esp32Music::PlayAudioStream() {
                     if (!is_downloading_) {
                         // 下载完成且缓冲区为空，播放结束
                         ESP_LOGI(TAG, "Playback finished, total played: %d bytes", total_played);
+
+                        // 如果在播放列表模式且还有下一首，自动播放
+                        if (playlist_playing_ && !playlist_.empty()) {
+                            ESP_LOGI(TAG, "Auto playing next song in playlist");
+                            // 使用std::thread来调用PlayNext，避免阻塞当前线程
+                            std::thread([this]() {
+                                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                                PlayNext();
+                            }).detach();
+                        }
                         break;
                     }
                     // 等待新数据
@@ -1452,4 +1437,111 @@ void Esp32Music::SetDisplayMode(DisplayMode mode) {
     ESP_LOGI(TAG, "Display mode changed from %s to %s", 
             (old_mode == DISPLAY_MODE_SPECTRUM) ? "SPECTRUM" : "LYRICS",
             (mode == DISPLAY_MODE_SPECTRUM) ? "SPECTRUM" : "LYRICS");
+}
+
+
+// 播放下一首
+bool Esp32Music::PlayNext() {
+    if (playlist_.empty()) {
+        ESP_LOGW(TAG, "Playlist is empty, cannot play next");
+        return false;
+    }
+
+    if (current_playlist_index_ < 0 || current_playlist_index_ >= (int)playlist_.size()) {
+        ESP_LOGW(TAG, "Invalid playlist index: %d", current_playlist_index_);
+        return false;
+    }
+
+    // 停止当前播放
+    StopStreaming();
+
+    // 移动到下一首
+    current_playlist_index_++;
+    if (current_playlist_index_ >= (int)playlist_.size()) {
+        // 播放完列表，返回第一首
+        current_playlist_index_ = 0;
+    }
+
+    SongInfo& song = playlist_[current_playlist_index_];
+    current_music_url_ = song.url;
+    current_song_name_ = song.name.empty() ? "Unknown" : song.name;
+
+    ESP_LOGI(TAG, "Playing next: [%d/%d] %s - %s",
+            current_playlist_index_ + 1, (int)playlist_.size(),
+            song.artist.c_str(), current_song_name_.c_str());
+
+    song_name_displayed_ = false;
+    StartStreaming(current_music_url_);
+
+    // 处理歌词
+    if (!song.lyric_url.empty()) {
+        current_lyric_url_ = song.lyric_url;
+        if (display_mode_ == DISPLAY_MODE_LYRICS) {
+            if (is_lyric_running_) {
+                is_lyric_running_ = false;
+                if (lyric_thread_.joinable()) {
+                    lyric_thread_.join();
+                }
+            }
+            is_lyric_running_ = true;
+            current_lyric_index_ = -1;
+            lyrics_.clear();
+            lyric_thread_ = std::thread(&Esp32Music::LyricDisplayThread, this);
+        }
+    }
+
+    return true;
+}
+
+// 播放上一首
+bool Esp32Music::PlayPrevious() {
+    if (playlist_.empty()) {
+        ESP_LOGW(TAG, "Playlist is empty, cannot play previous");
+        return false;
+    }
+
+    if (current_playlist_index_ < 0 || current_playlist_index_ >= (int)playlist_.size()) {
+        ESP_LOGW(TAG, "Invalid playlist index: %d", current_playlist_index_);
+        return false;
+    }
+
+    // 停止当前播放
+    StopStreaming();
+
+    // 移动到上一首
+    current_playlist_index_--;
+    if (current_playlist_index_ < 0) {
+        // 播放完列表，返回最后一首
+        current_playlist_index_ = playlist_.size() - 1;
+    }
+
+    SongInfo& song = playlist_[current_playlist_index_];
+    current_music_url_ = song.url;
+    current_song_name_ = song.name.empty() ? "Unknown" : song.name;
+
+    ESP_LOGI(TAG, "Playing previous: [%d/%d] %s - %s",
+            current_playlist_index_ + 1, (int)playlist_.size(),
+            song.artist.c_str(), current_song_name_.c_str());
+
+    song_name_displayed_ = false;
+    StartStreaming(current_music_url_);
+
+    // 处理歌词
+    if (!song.lyric_url.empty()) {
+        current_lyric_url_ = song.lyric_url;
+        if (display_mode_ == DISPLAY_MODE_LYRICS) {
+            if (is_lyric_running_) {
+                is_lyric_running_ = false;
+                if (lyric_thread_.joinable()) {
+                    lyric_thread_.join();
+                }
+            }
+            is_lyric_running_ = true;
+            current_lyric_index_ = -1;
+            lyrics_.clear();
+            lyric_thread_ = std::thread(&Esp32Music::LyricDisplayThread, this);
+        }
+    }
+
+    return true;
 }

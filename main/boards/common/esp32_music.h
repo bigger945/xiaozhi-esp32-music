@@ -20,9 +20,19 @@ extern "C" {
 struct AudioChunk {
     uint8_t* data;
     size_t size;
-    
+
     AudioChunk() : data(nullptr), size(0) {}
     AudioChunk(uint8_t* d, size_t s) : data(d), size(s) {}
+};
+
+// 歌曲信息结构
+struct SongInfo {
+    std::string name;
+    std::string artist;
+    std::string url;
+    std::string lyric_url;
+
+    SongInfo() : name(""), artist(""), url(""), lyric_url("") {}
 };
 
 class Esp32Music : public Music {
@@ -50,6 +60,12 @@ private:
     std::atomic<DisplayMode> display_mode_;
     std::atomic<bool> is_playing_;
     std::atomic<bool> is_downloading_;
+
+    // 播放列表相关
+    std::vector<SongInfo> playlist_;
+    int current_playlist_index_;
+    std::atomic<bool> playlist_playing_;  // 是否在播放列表模式
+
     std::thread play_thread_;
     std::thread download_thread_;
     int64_t current_play_time_ms_;  // 当前播放时间(毫秒)
@@ -106,6 +122,13 @@ public:
     // 显示模式控制方法
     void SetDisplayMode(DisplayMode mode);
     DisplayMode GetDisplayMode() const { return display_mode_.load(); }
+
+    // 播放列表方法
+    bool PlayNext();
+    bool PlayPrevious();
+    int GetPlaylistSize() const { return playlist_.size(); }
+    int GetCurrentIndex() const { return current_playlist_index_; }
+    void ClearPlaylist() { playlist_.clear(); current_playlist_index_ = -1; }
 };
 
 #endif // ESP32_MUSIC_H
