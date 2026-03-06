@@ -340,22 +340,30 @@ bool Esp32Music::Download(const std::string& song_name, const std::string& artis
         // 解析响应JSON以提取音频URL
         cJSON* response_json = cJSON_Parse(last_downloaded_data_.c_str());
         if (response_json) {
+            // 检查是否是数组，取第一个元素
+            cJSON* first_item = NULL;
+            if (cJSON_IsArray(response_json)) {
+                first_item = cJSON_GetArrayItem(response_json, 0);
+            } else {
+                first_item = response_json;
+            }
+
             // 提取关键信息
-            cJSON* artist = cJSON_GetObjectItem(response_json, "artist");
-            cJSON* title = cJSON_GetObjectItem(response_json, "name");
-            cJSON* audio_url = cJSON_GetObjectItem(response_json, "audioUrl");
-            cJSON* lyric_url = cJSON_GetObjectItem(response_json, "lyricUrl");
-            
+            cJSON* artist = cJSON_GetObjectItem(first_item, "artist");
+            cJSON* title = cJSON_GetObjectItem(first_item, "name");
+            cJSON* audio_url = cJSON_GetObjectItem(first_item, "url");
+            cJSON* lyric_url = cJSON_GetObjectItem(first_item, "lyricUrl");
+
             if (cJSON_IsString(artist)) {
                 ESP_LOGI(TAG, "Artist: %s", artist->valuestring);
             }
             if (cJSON_IsString(title)) {
                 ESP_LOGI(TAG, "Title: %s", title->valuestring);
             }
-            
+
             // 检查audio_url是否有效
             if (cJSON_IsString(audio_url) && audio_url->valuestring && strlen(audio_url->valuestring) > 0) {
-                ESP_LOGI(TAG, "Audio URL path: %s", audio_url->valuestring);
+                ESP_LOGI(TAG, "Audio URL: %s", audio_url->valuestring);
                 
                 // 第二步：拼接完整的音频下载URL，确保对audio_url进行URL编码
                 std::string audio_path = audio_url->valuestring;
