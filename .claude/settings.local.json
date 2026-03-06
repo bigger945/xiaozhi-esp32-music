@@ -1,7 +1,9 @@
 {
   "permissions": {
     "allow": [
-      "Bash(\"c:\\\\Users\\\\jiang\\\\Desktop\\\\music\\\\xiaozhi-esp32-music\\\\main\\\\boards\\\\common\\\\esp32_music.cc\")"
+      "Bash(\"c:\\\\Users\\\\jiang\\\\Desktop\\\\music\\\\xiaozhi-esp32-music\\\\main\\\\boards\\\\common\\\\esp32_music.cc\")",
+      "Read(//c/Users/jiang/Desktop/music/xiaozhi-esp32-music/NR==163 {print; while \\(\\(getline line < \"\"\"\"c:/Users/jiang/Desktop/music/xiaozhi-esp32-music/main/**)",
+      "Bash(\"c:\\\\Users\\\\jiang\\\\Desktop\\\\music\\\\xiaozhi-esp32-music\\\\main\\\\mcp_server.cc.tmp\")"
     ]
   }
 }

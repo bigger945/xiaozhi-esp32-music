@@ -161,6 +161,35 @@
                  
                  return "{\"success\": false, \"message\": \"设置显示模式失败\"}";
              });
+
+
+        AddTool("self.music.play_next",
+            "播放下一首歌曲。当用户说'下一首'、'切歌'、'播放下一首'时使用此工具。\n"
+            "返回:\n"
+            "  播放结果信息。",
+            PropertyList(),
+            [music](const PropertyList& properties) -> ReturnValue {
+                auto esp32_music = static_cast<Esp32Music*>(music);
+                if (esp32_music->PlayNext()) {
+                    return "{\"success\": true, \"message\": \"已切换到下一首\"}";
+                } else {
+                    return "{\"success\": false, \"message\": \"播放下一首失败，可能是播放列表为空\"}";
+                }
+            });
+
+        AddTool("self.music.play_previous",
+            "播放上一首歌曲。当用户说'上一首'、'返回', '播放上一首'时使用此工具。\n"
+            "返回:\n"
+            "  播放结果信息。",
+            PropertyList(),
+            [music](const PropertyList& properties) -> ReturnValue {
+                auto esp32_music = static_cast<Esp32Music*>(music);
+                if (esp32_music->PlayPrevious()) {
+                    return "{\"success\": true, \"message\": \"已切换到上一首\"}";
+                } else {
+                    return "{\"success\": false, \"message\": \"播放上一首失败，可能是播放列表为空\"}";
+                }
+            });
      }
  
      // Restore the original tools list to the end of the tools list
