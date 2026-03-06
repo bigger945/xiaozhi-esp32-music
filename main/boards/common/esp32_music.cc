@@ -292,8 +292,9 @@ bool Esp32Music::Download(const std::string& song_name, const std::string& artis
     current_song_name_ = song_name;
     
     // 第一步：请求stream_pcm接口获取音频信息
-    std::string base_url = "http://www.xiaozhishop.xyz:5005";
-    std::string full_url = base_url + "/stream_pcm?song=" + url_encode(song_name) + "&artist=" + url_encode(artist_name);
+    std::string base_url = "http://192.168.2.123:8888";
+    // std::string base_url = "http://8.138.0.106:8888";
+    std::string full_url = base_url + "/searchSongs?song=" + url_encode(song_name) + "&artist=" + url_encode(artist_name);
     
     ESP_LOGI(TAG, "Request URL: %s", full_url.c_str());
     
@@ -341,9 +342,9 @@ bool Esp32Music::Download(const std::string& song_name, const std::string& artis
         if (response_json) {
             // 提取关键信息
             cJSON* artist = cJSON_GetObjectItem(response_json, "artist");
-            cJSON* title = cJSON_GetObjectItem(response_json, "title");
-            cJSON* audio_url = cJSON_GetObjectItem(response_json, "audio_url");
-            cJSON* lyric_url = cJSON_GetObjectItem(response_json, "lyric_url");
+            cJSON* title = cJSON_GetObjectItem(response_json, "name");
+            cJSON* audio_url = cJSON_GetObjectItem(response_json, "audioUrl");
+            cJSON* lyric_url = cJSON_GetObjectItem(response_json, "lyricUrl");
             
             if (cJSON_IsString(artist)) {
                 ESP_LOGI(TAG, "Artist: %s", artist->valuestring);
@@ -360,16 +361,19 @@ bool Esp32Music::Download(const std::string& song_name, const std::string& artis
                 std::string audio_path = audio_url->valuestring;
                 
                 // 使用统一的URL构建功能
-                if (audio_path.find("?") != std::string::npos) {
-                    size_t query_pos = audio_path.find("?");
-                    std::string path = audio_path.substr(0, query_pos);
-                    std::string query = audio_path.substr(query_pos + 1);
+                // if (audio_path.find("?") != std::string::npos) {
+                //     size_t query_pos = audio_path.find("?");
+                //     std::string path = audio_path.substr(0, query_pos);
+                //     std::string query = audio_path.substr(query_pos + 1);
                     
-                    current_music_url_ = buildUrlWithParams(base_url, path, query);
-                } else {
-                    current_music_url_ = base_url + audio_path;
-                }
+                //     current_music_url_ = buildUrlWithParams(base_url, path, query);
+                // } else {
+                //     // current_music_url_ = base_url + audio_path;
+                //     current_music_url_ = audio_path;
+                // }
                 
+                current_music_url_ = audio_path;
+
                 ESP_LOGI(TAG, "小智开源音乐固件qq交流群:826072986");
                 ESP_LOGI(TAG, "Starting streaming playback for: %s", song_name.c_str());
                 song_name_displayed_ = false;  // 重置歌名显示标志
