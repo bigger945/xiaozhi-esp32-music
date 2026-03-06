@@ -7,6 +7,7 @@
 #include "display/display.h"
 
 #include <esp_log.h>
+#include <driver/gpio.h>
 #include <esp_heap_caps.h>
 #include <esp_pthread.h>
 #include <esp_timer.h>
@@ -698,7 +699,12 @@ void Esp32Music::DownloadAudioStream(const std::string& music_url) {
 // 流式播放音频数据
 void Esp32Music::PlayAudioStream() {
     ESP_LOGI(TAG, "Starting audio stream playback");
-    
+
+    // 点亮外部LED (GPIO11)
+    gpio_reset_pin(GPIO_NUM_11);
+    gpio_set_direction(GPIO_NUM_11, GPIO_MODE_OUTPUT);
+    gpio_set_level(GPIO_NUM_11, 1);
+
     // 初始化时间跟踪变量
     current_play_time_ms_ = 0;
     last_frame_time_ms_ = 0;
@@ -1000,9 +1006,12 @@ void Esp32Music::PlayAudioStream() {
     // 播放结束时进行基本清理，但不调用StopStreaming避免线程自我等待
     ESP_LOGI(TAG, "Audio stream playback finished, total played: %d bytes", total_played);
     ESP_LOGI(TAG, "Performing basic cleanup from play thread");
-    
+
     // 停止播放标志
     is_playing_ = false;
+
+    // 关闭外部LED (GPIO11)
+    gpio_set_level(GPIO_NUM_11, 0);
     
     // 只在频谱显示模式下才停止FFT显示
     if (display_mode_ == DISPLAY_MODE_SPECTRUM) {
