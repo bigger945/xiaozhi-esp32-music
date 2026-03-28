@@ -700,11 +700,6 @@ void Esp32Music::DownloadAudioStream(const std::string& music_url) {
 void Esp32Music::PlayAudioStream() {
     ESP_LOGI(TAG, "Starting audio stream playback");
 
-    // 点亮外部LED (GPIO11)
-    gpio_reset_pin(GPIO_NUM_11);
-    gpio_set_direction(GPIO_NUM_11, GPIO_MODE_OUTPUT);
-    gpio_set_level(GPIO_NUM_11, 1);
-
     // 初始化时间跟踪变量
     current_play_time_ms_ = 0;
     last_frame_time_ms_ = 0;
