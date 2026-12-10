@@ -66,6 +66,13 @@ private:
     int current_playlist_index_;
     std::atomic<bool> playlist_playing_;  // 是否在播放列表模式
 
+    // 控制互斥锁与播放代数（防止快速触发/自动下一首并发竞争）
+    mutable std::recursive_mutex control_mutex_;
+    std::atomic<uint32_t> playback_generation_;
+    std::atomic<void*> download_task_handle_;
+    std::atomic<void*> play_task_handle_;
+    std::atomic<void*> lyric_task_handle_;
+
     std::thread play_thread_;
     std::thread download_thread_;
     int64_t current_play_time_ms_;  // 当前播放时间(毫秒)
@@ -98,6 +105,8 @@ private:
     bool ParseLyrics(const std::string& lyric_content);
     void LyricDisplayThread();
     void UpdateLyricDisplay(int64_t current_time_ms);
+    void StopLyricThread();
+    void StartLyricThread(const std::string& lyric_url);
     
     // ID3标签处理
     size_t SkipId3Tag(uint8_t* data, size_t size);
@@ -126,9 +135,10 @@ public:
     // 播放列表方法
     bool PlayNext();
     bool PlayPrevious();
-    int GetPlaylistSize() const { return playlist_.size(); }
-    int GetCurrentIndex() const { return current_playlist_index_; }
-    void ClearPlaylist() { playlist_.clear(); current_playlist_index_ = -1; }
+    bool PlayNextOrDefault(const std::string& default_song);
+    int GetPlaylistSize() const;
+    int GetCurrentIndex() const;
+    void ClearPlaylist();
 };
 
 #endif // ESP32_MUSIC_H

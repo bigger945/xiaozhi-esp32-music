@@ -5,16 +5,23 @@
 #include "application.h"
 #include "button.h"
 #include "config.h"
+#include "esp32_music.h"
 #include "mcp_server.h"
 #include "lamp_controller.h"
 #include "led/single_led.h"
 #include "assets/lang_config.h"
 
+#include <atomic>
 #include <wifi_station.h>
 #include <esp_log.h>
+#include <esp_timer.h>
+#include <driver/gpio.h>
 #include <driver/i2c_master.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_vendor.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <freertos/task.h>
 
 #ifdef SH1106
 #include <esp_lcd_panel_sh1106.h>
@@ -27,6 +34,14 @@ LV_FONT_DECLARE(font_awesome_14_1);
 
 class CompactWifiBoard : public WifiBoard {
 private:
+    enum class MusicButtonAction : uint8_t {
+        kPlayChildrenSong = 1,
+        kPlayNext = 2,
+    };
+
+    static constexpr int64_t kMusicTriggerCooldownUs = 1000 * 1000;  // 1000ms 冷却防抖，规避快速重复触发
+    static constexpr uint32_t kExtraDebounceMs = 20;                 // 叠加 iot_button 10ms 消抖，总计约 30ms
+
     i2c_master_bus_handle_t display_i2c_bus_;
     esp_lcd_panel_io_handle_t panel_io_ = nullptr;
     esp_lcd_panel_handle_t panel_ = nullptr;
@@ -35,6 +50,11 @@ private:
     Button touch_button_;
     Button volume_up_button_;
     Button volume_down_button_;
+    Button play_children_song_button_;
+    Button next_song_button_;
+    QueueHandle_t music_cmd_queue_ = nullptr;
+    std::atomic<bool> music_action_busy_{false};
+    std::atomic<int64_t> last_music_trigger_us_{0};
 
     void InitializeDisplayI2c() {
         i2c_master_bus_config_t bus_config = {
@@ -105,6 +125,114 @@ private:
             {&font_puhui_14_1, &font_awesome_14_1});
     }
 
+    static void MusicButtonTaskEntry(void* arg) {
+        static_cast<CompactWifiBoard*>(arg)->MusicButtonTaskLoop();
+        vTaskDelete(nullptr);
+    }
+
+    void MusicButtonTaskLoop() {
+        MusicButtonAction action;
+        while (true) {
+            if (xQueueReceive(music_cmd_queue_, &action, portMAX_DELAY) != pdTRUE) {
+                continue;
+            }
+
+            gpio_num_t pin = (action == MusicButtonAction::kPlayChildrenSong)
+                ? PLAY_CHILDREN_SONG_BUTTON_GPIO
+                : NEXT_SONG_BUTTON_GPIO;
+
+            // 二次低电平确认，过滤短脉冲毛刺
+            vTaskDelay(pdMS_TO_TICKS(kExtraDebounceMs));
+            if (gpio_get_level(pin) != 0) {
+                ESP_LOGD(TAG, "GPIO %d glitch filtered during extra debounce", static_cast<int>(pin));
+                music_action_busy_.store(false);
+                continue;
+            }
+
+            auto music = GetMusic();
+            if (music) {
+                auto esp32_music = static_cast<Esp32Music*>(music);
+                if (action == MusicButtonAction::kPlayChildrenSong) {
+                    ESP_LOGI(TAG, "GPIO %d triggered: play children's songs", static_cast<int>(pin));
+                    if (!esp32_music->Download("儿歌", "")) {
+                        ESP_LOGW(TAG, "Failed to download children's songs");
+                    }
+                } else if (action == MusicButtonAction::kPlayNext) {
+                    ESP_LOGI(TAG, "GPIO %d triggered: play next song", static_cast<int>(pin));
+                    if (!esp32_music->PlayNextOrDefault("儿歌")) {
+                        ESP_LOGW(TAG, "Failed to play next song");
+                    }
+                }
+            } else {
+                ESP_LOGW(TAG, "Music player instance not available");
+            }
+
+            // 执行完成后刷新冷却基准时间并释放忙标志
+            last_music_trigger_us_.store(esp_timer_get_time());
+            music_action_busy_.store(false);
+        }
+    }
+
+    void InitializeMusicButtonWorker() {
+        music_cmd_queue_ = xQueueCreate(1, sizeof(MusicButtonAction));
+        if (music_cmd_queue_ == nullptr) {
+            ESP_LOGE(TAG, "Failed to create music button command queue");
+            return;
+        }
+        BaseType_t ret = xTaskCreate(
+            &CompactWifiBoard::MusicButtonTaskEntry,
+            "music_btn_task",
+            8192,
+            this,
+            3,
+            nullptr
+        );
+        if (ret != pdPASS) {
+            ESP_LOGE(TAG, "Failed to create music button worker task");
+            vQueueDelete(music_cmd_queue_);
+            music_cmd_queue_ = nullptr;
+        }
+    }
+
+    void TriggerMusicAction(MusicButtonAction action) {
+        if (music_cmd_queue_ == nullptr) {
+            return;
+        }
+
+        // 1. 校验 Wi-Fi 与设备状态，避免开机/配网/激活期间误触发
+        if (!WifiStation::GetInstance().IsConnected()) {
+            ESP_LOGW(TAG, "WiFi not connected, ignoring music button trigger");
+            return;
+        }
+        auto state = Application::GetInstance().GetDeviceState();
+        if (state != kDeviceStateIdle && state != kDeviceStateListening && state != kDeviceStateSpeaking) {
+            ESP_LOGW(TAG, "Device state %d not ready for music trigger, ignoring", static_cast<int>(state));
+            return;
+        }
+
+        // 2. 冷却期拦截（规避用户快速连续触发）
+        int64_t now_us = esp_timer_get_time();
+        int64_t last_us = last_music_trigger_us_.load();
+        if (last_us > 0 && (now_us - last_us) < kMusicTriggerCooldownUs) {
+            ESP_LOGW(TAG, "Music button trigger ignored (cooldown: %lld ms left)",
+                     (kMusicTriggerCooldownUs - (now_us - last_us)) / 1000);
+            return;
+        }
+
+        // 3. 原子抢占忙标志，防止执行中重入或 G09/G10 同时触发竞争
+        bool expected = false;
+        if (!music_action_busy_.compare_exchange_strong(expected, true)) {
+            ESP_LOGW(TAG, "Music action already in progress, ignoring trigger");
+            return;
+        }
+
+        // 4. 非阻塞入队，交由独立后台任务执行（避免阻塞 esp_timer）
+        if (xQueueSend(music_cmd_queue_, &action, 0) != pdTRUE) {
+            music_action_busy_.store(false);
+            ESP_LOGW(TAG, "Music command queue full, ignoring trigger");
+        }
+    }
+
     void InitializeButtons() {
         boot_button_.OnClick([this]() {
             auto& app = Application::GetInstance();
@@ -149,6 +277,14 @@ private:
             GetAudioCodec()->SetOutputVolume(0);
             GetDisplay()->ShowNotification(Lang::Strings::MUTED);
         });
+
+        play_children_song_button_.OnPressDown([this]() {
+            TriggerMusicAction(MusicButtonAction::kPlayChildrenSong);
+        });
+
+        next_song_button_.OnPressDown([this]() {
+            TriggerMusicAction(MusicButtonAction::kPlayNext);
+        });
     }
 
     // 物联网初始化，逐步迁移到 MCP 协议
@@ -161,9 +297,12 @@ public:
         boot_button_(BOOT_BUTTON_GPIO),
         touch_button_(TOUCH_BUTTON_GPIO),
         volume_up_button_(VOLUME_UP_BUTTON_GPIO),
-        volume_down_button_(VOLUME_DOWN_BUTTON_GPIO) {
+        volume_down_button_(VOLUME_DOWN_BUTTON_GPIO),
+        play_children_song_button_(PLAY_CHILDREN_SONG_BUTTON_GPIO),
+        next_song_button_(NEXT_SONG_BUTTON_GPIO) {
         InitializeDisplayI2c();
         InitializeSsd1306Display();
+        InitializeMusicButtonWorker();
         InitializeButtons();
         InitializeTools();
     }
